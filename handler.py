@@ -57,9 +57,21 @@ def handler(job):
 
     try:
         resp = requests.post(SPEECH_ENDPOINT, json=payload, timeout=120)
-        resp.raise_for_status()
     except requests.exceptions.RequestException as e:
-        return {"error": f"Fallo llamando a vLLM-Omni: {e}"}
+        return {"error": f"Fallo de conexion con vLLM-Omni: {e}"}
+
+    if resp.status_code >= 400:
+        # El cuerpo del error trae el motivo real (ej. "Input text cannot be
+        # empty", problemas de formato, modelo no encontrado, etc.)
+        try:
+            detalle = resp.json()
+        except ValueError:
+            detalle = resp.text
+        return {
+            "error": f"vLLM-Omni devolvio {resp.status_code}",
+            "detalle": detalle,
+            "payload_enviado": payload,
+        }
 
     audio_bytes = resp.content
     content_type = resp.headers.get("Content-Type", "audio/wav")

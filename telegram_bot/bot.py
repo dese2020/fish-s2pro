@@ -46,8 +46,18 @@ HEADERS = {
     "Content-Type": "application/json",
 }
 
-logging.basicConfig(level=logging.INFO)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(name)s %(levelname)s: %(message)s",
+)
 logger = logging.getLogger(__name__)
+
+# Silenciar el ruido de las librerías HTTP internas (httpx hace log de cada
+# request a la API de Telegram en nivel INFO). Solo queremos ver warnings/errores.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+logging.getLogger("telegram").setLevel(logging.WARNING)
+logging.getLogger("telegram.ext").setLevel(logging.WARNING)
 
 # Estados para el flujo de clonación de voz
 ESPERANDO_AUDIO_REF, ESPERANDO_TEXTO_REF, ESPERANDO_TEXTO_FINAL = range(3)
@@ -71,7 +81,8 @@ def _llamar_runpod(payload: dict, timeout: int = 120) -> dict:
     # runsync devuelve directamente el output cuando termina a tiempo
     output = data.get("output", data)
     if isinstance(output, dict) and "error" in output:
-        raise RuntimeError(output["error"])
+        detalle = output.get("detalle", "")
+        raise RuntimeError(f"{output['error']} | detalle: {detalle}")
     return output
 
 
