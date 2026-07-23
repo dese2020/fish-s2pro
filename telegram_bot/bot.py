@@ -18,6 +18,7 @@ Variables de entorno (.env o exportadas):
 
 import os
 import io
+import time
 import base64
 import logging
 import requests
@@ -39,7 +40,12 @@ TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 RUNPOD_API_KEY = os.environ["RUNPOD_API_KEY"]
 RUNPOD_ENDPOINT_ID = os.environ["RUNPOD_ENDPOINT_ID"]
 
-RUNPOD_RUN_URL = f"https://api.runpod.ai/v2/{RUNPOD_ENDPOINT_ID}/runsync"
+# Usamos /run (asíncrono) + polling a /status en vez de /runsync, porque
+# /runsync corta a los ~90s y el cold start de vLLM-Omni (carga del modelo +
+# compilación de CUDA graphs) puede tardar más que eso. Con polling no
+# importa cuánto tarde el cold start: seguimos preguntando hasta COMPLETED.
+RUNPOD_RUN_URL = f"https://api.runpod.ai/v2/{RUNPOD_ENDPOINT_ID}/run"
+RUNPOD_STATUS_URL = f"https://api.runpod.ai/v2/{RUNPOD_ENDPOINT_ID}/status/{{job_id}}"
 
 HEADERS = {
     "Authorization": f"Bearer {RUNPOD_API_KEY}",
@@ -72,17 +78,54 @@ TAGS_DISPONIBLES = (
 )
 
 
-def _llamar_runpod(payload: dict, timeout: int = 120) -> dict:
+def _llamar_runpod(payload: dict, timeout: int = 300, poll_interval: float = 3.0) -> dict:
+    """
+    Encola el job con /run y hace polling a /status hasta que termine.
+    Soporta cold starts largos (carga de modelo + compilación CUDA) sin
+    que un timeout corto del lado del cliente corte la espera a mitad de
+    camino, como pasaba con /runsync.
+    """
     body = {"input": payload}
-    resp = requests.post(RUNPOD_RUN_URL, json=body, headers=HEADERS, timeout=timeout)
+    resp = requests.post(RUNPOD_RUN_URL, json=body, headers=HEADERS, timeout=30)
     resp.raise_for_status()
     data = resp.json()
 
-    # runsync devuelve directamente el output cuando termina a tiempo
-    output = data.get("output", data)
-    if isinstance(output, dict) and "error" in output:
+    job_id = data.get("id")
+    status = data.get("status")
+    if not job_id:
+        raise RuntimeError(f"RunPod no devolvió un job id. Respuesta: {data}")
+
+    elapsed = 0.0
+    status_url = RUNPOD_STATUS_URL.format(job_id=job_id)
+
+    while status in ("IN_QUEUE", "IN_PROGRESS"):
+        if elapsed >= timeout:
+            raise RuntimeError(
+                f"El job {job_id} no terminó despues de {timeout}s "
+                f"(último status: {status}). Puede ser un cold start muy largo; "
+                f"probá de nuevo o revisá los logs del endpoint en RunPod."
+            )
+        time.sleep(poll_interval)
+        elapsed += poll_interval
+
+        r2 = requests.get(status_url, headers=HEADERS, timeout=30)
+        r2.raise_for_status()
+        data = r2.json()
+        status = data.get("status")
+        logger.info("Job %s status=%s (elapsed=%.0fs)", job_id, status, elapsed)
+
+    if status != "COMPLETED":
+        # FAILED, CANCELLED, TIMED_OUT, etc.
+        raise RuntimeError(f"Job {job_id} terminó con status={status}. Detalle: {data}")
+
+    output = data.get("output")
+    if not isinstance(output, dict):
+        raise RuntimeError(f"Respuesta inesperada de RunPod (sin 'output' dict): {data}")
+
+    if "error" in output:
         detalle = output.get("detalle", "")
         raise RuntimeError(f"{output['error']} | detalle: {detalle}")
+
     return output
 
 
