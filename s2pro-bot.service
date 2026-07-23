@@ -1,0 +1,15 @@
+[Unit]
+Description=Telegram bot - Fish Audio S2-Pro sobre RunPod
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/s2pro-bot
+EnvironmentFile=/opt/s2pro-bot/.env
+ExecStart=/opt/s2pro-bot/venv/bin/python /opt/s2pro-bot/bot.py
+Restart=always
+RestartSec=5
+User=s2probot
+
+[Install]
+WantedBy=multi-user.target
