@@ -7,6 +7,7 @@ ENV HF_HOME=/models/hf_cache
 # --- Dependencias del sistema ---
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3.11 python3.11-venv python3-pip git curl \
+    build-essential gcc \
     libportaudio2 portaudio19-dev libsndfile1 ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
