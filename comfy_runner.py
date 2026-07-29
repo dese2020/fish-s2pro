@@ -53,11 +53,37 @@ def _init_comfy():
     server.PromptServer.instance = prompt_server
 
     # Carga nodos built-in + custom_nodes/ (incluye ComfyUI-FishAudioS2)
-    nodes.init_extra_nodes()
+    # init_extra_nodes puede devolver (bool_ok, list_de_errores) según versión.
+    result = nodes.init_extra_nodes(init_custom_nodes=True)
+    if isinstance(result, tuple):
+        success, import_failed = result
+        if import_failed:
+            for failed in import_failed:
+                logger.error("Falló la carga del custom node: %s", failed)
+
+    # Chequeo explícito: intentamos importar el módulo del custom node a mano
+    # para que, si algo falla, salga el traceback REAL acá y no un "no lo
+    # encontré" confuso más adelante.
+    fish_node_dir = os.path.join(COMFYUI_PATH, "custom_nodes", "ComfyUI-FishAudioS2")
+    if os.path.isdir(fish_node_dir):
+        try:
+            import importlib
+            sys.path.insert(0, fish_node_dir)
+            importlib.import_module("ComfyUI-FishAudioS2".replace("-", "_"))
+        except Exception:
+            logger.exception(
+                "Import manual de ComfyUI-FishAudioS2 falló (esto es lo que "
+                "hay que resolver — dependencia faltante, error de sintaxis, etc.)"
+            )
+    else:
+        logger.error("No existe el directorio %s — el git clone no se hizo o está en otra ruta", fish_node_dir)
 
     _node_class_mappings = nodes.NODE_CLASS_MAPPINGS
     _initialized = True
     logger.info("ComfyUI inicializado. Nodos cargados: %d", len(_node_class_mappings))
+    logger.info("Nodos que contienen 'fish' o 'voice': %s", [
+        k for k in _node_class_mappings if "fish" in k.lower() or "voice" in k.lower()
+    ])
 
 
 def _find_node_class(*name_hints):

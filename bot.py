@@ -21,7 +21,7 @@ import os
 import base64
 import logging
 import requests
-
+from dotenv import load_dotenv
 from telegram import Update
 from telegram.ext import (
     Application,
@@ -30,8 +30,8 @@ from telegram.ext import (
     ContextTypes,
     filters,
 )
-
-logging.basicConfig(level=logging.INFO)
+load_dotenv()
+logging.basicConfig(level=logging.ERROR)
 logger = logging.getLogger("fish_tts_bot")
 
 TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -86,7 +86,7 @@ async def setvoice(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     text = update.message.text
-
+    
     voice_path = _voice_path(chat_id)
     if not os.path.exists(voice_path):
         await update.message.reply_text(
@@ -129,6 +129,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     audio_b64 = output.get("audio_b64")
     if not audio_b64:
         await update.message.reply_text(f"❌ Respuesta inesperada de RunPod: {data}")
+        print(data)
         return
 
     audio_bytes = base64.b64decode(audio_b64)
