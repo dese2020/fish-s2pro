@@ -1,99 +1,143 @@
-# Fish Audio S2 Pro Voice Clone — RunPod Serverless + Telegram Bot
+# Fish Audio S2 Pro — RunPod Serverless + Bot de Telegram
 
-## Estructura
+Clonación de voz zero-shot (Fish Audio S2 Pro) corriendo en un worker
+serverless de RunPod, controlado desde un bot de Telegram.
+
+Basado en el nodo [ComfyUI-FishAudioS2](https://github.com/Saganaki22/ComfyUI-FishAudioS2)
+de Saganaki22 y en el workflow descrito en el
+[tutorial de Next Diffusion](https://www.nextdiffusion.ai/tutorials/how-to-use-fish-audio-s2-voice-clone-tts-in-comfyui).
 
 ```
-fish-runpod-bot/
-├── Dockerfile              # imagen del worker RunPod (GPU)
-├── handler.py              # entrypoint serverless
-├── comfy_runner.py         # ejecuta el nodo de ComfyUI embebido (sin server HTTP)
+fish-s2-runpod-telegram/
+├── runpod_worker/
+│   ├── Dockerfile          # imagen del worker serverless
+│   ├── start.sh            # levanta ComfyUI y luego el handler
+│   ├── handler.py          # handler RunPod (recibe audio+texto, corre el workflow)
+│   └── workflow_api.json   # PLACEHOLDER - hay que reemplazarlo (ver paso 2)
 └── telegram_bot/
-    ├── bot.py              # bot de Telegram (corre aparte, en CPU/VPS)
-    └── requirements.txt
+    ├── bot.py
+    ├── requirements.txt
+    └── .env.example
 ```
 
-## 1. Build & push de la imagen del worker
+## ⚠️ Sobre la licencia del modelo
+
+Fish Audio S2 es *source-available*, no open-source puro: uso personal/investigación
+libre, uso comercial requiere licencia de Fish Audio (business@fish.audio). Revisa la
+licencia antes de poner esto en producción con fines comerciales.
+
+---
+
+## Paso 1 — Confirmar qué trae la imagen base
+
+No tengo visibilidad interna de `wlsdml1114/engui_base_128_blackwell_13:1.2` (no hay
+documentación pública detallada de esa imagen), así que el Dockerfile está escrito para
+no asumir nada roto: no reinstala `torch`/`torchvision`/`torchaudio` (los filtra de los
+`requirements.txt`) para no chocar con el build de CUDA/Blackwell que ya trae la imagen.
+
+Antes de construir en serio, corre esto para confirmar lo que hay:
 
 ```bash
-cd fish-runpod-bot
-docker build -t tu-usuario/fish-s2-runpod:latest .
-docker push tu-usuario/fish-s2-runpod:latest
+docker run --rm --gpus all wlsdml1114/engui_base_128_blackwell_13:1.2 \
+  bash -c "python3 --version && python3 -c 'import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())'"
 ```
 
-⚠️ El build descarga el modelo `fishaudio/s2-pro` completo (varios GB) con
-`huggingface-cli download` dentro del Dockerfile — el build va a tardar y
-la imagen va a pesar bastante. Si preferís no hornear el modelo en la imagen
-(para iterar más rápido en el Dockerfile), movelo a un volumen persistente
-de RunPod y descargalo en runtime la primera vez en vez de en build time.
+Si `torch` no está preinstalado, el `pip install -r requirements.txt` normal de ComfyUI
+lo instalará (quita el filtro `grep -v torch` del Dockerfile en ese caso).
 
-## 2. Verificar el nombre del nodo ANTES de confiar en el handler
+## Paso 2 — Generar el `workflow_api.json` real (obligatorio)
 
-`comfy_runner.py` busca la clase del nodo por coincidencia de nombre
-(`FishS2VoiceCloneTTS` / `VoiceCloneTTS` / `VoiceClone`). Esto es un punto
-frágil: si una nueva versión de `ComfyUI-FishAudioS2` cambia el nombre
-registrado, la búsqueda falla. Para confirmarlo, entrá al pod (o corré
-localmente con GPU) y ejecutá:
+El nodo registra sus clases dinámicamente, así que no puedo garantizarte el
+`class_type` exacto sin que lo generes tú mismo. Es rápido:
 
-```python
-import comfy_runner
-comfy_runner._init_comfy()
-print(list(comfy_runner._node_class_mappings.keys()))
+1. Levanta ComfyUI localmente o en un pod normal de RunPod (no serverless) con la
+   misma imagen base, o simplemente instala el nodo en cualquier ComfyUI que tengas:
+   ```bash
+   cd ComfyUI/custom_nodes
+   git clone https://github.com/Saganaki22/ComfyUI-FishAudioS2.git
+   cd ComfyUI-FishAudioS2 && pip install -r requirements.txt
+   ```
+   Reinicia ComfyUI completo (no solo "Restart" del Manager).
+
+2. Descarga el workflow del tutorial:
+   [Fish-S2-Voice-Clone-TTS.json](https://cdn.nextdiffusion.ai/comfyui-workflows/Fish-S2-Voice-Clone-TTS.json)
+   y arrástralo al canvas.
+
+3. **Reemplaza el nodo "Preview Audio" por un nodo "Save Audio"** (nodo nativo de
+   ComfyUI). Preview Audio no siempre deja el archivo en `output/` de forma estable
+   para uso vía API; Save Audio sí.
+
+4. Configura `model_path` = `s2-pro-fp8` (o `s2-pro` si usaste el modelo completo),
+   deja el resto de parámetros como quieras usarlos por defecto.
+
+5. Exporta en **formato API**: menú *Workflow → Export (API)* (o el botón
+   "Save (API Format)" según tu versión de ComfyUI). Esto descarga un `.json` con
+   claves numéricas y `class_type` por nodo — es distinto del JSON normal del workflow.
+
+6. Copia ese archivo reemplazando `runpod_worker/workflow_api.json`.
+
+El `handler.py` valida esto automáticamente: si el archivo no tiene un nodo
+`LoadAudio` o un nodo cuyo `class_type` contenga "fish", el job falla con un error
+explícito indicando qué falta, en vez de fallar en silencio.
+
+## Paso 3 — Build y push de la imagen
+
+```bash
+cd runpod_worker
+docker build -t <tu_usuario_dockerhub>/fish-s2-worker:1.0 .
+docker push <tu_usuario_dockerhub>/fish-s2-worker:1.0
 ```
 
-Confirmá también el nombre exacto del método `FUNCTION` de la clase
-(`voice_clone_node.py` en el repo del custom node) y los nombres exactos de
-kwargs que espera — el código asume los mismos nombres que documenta el
-README del proyecto (`text`, `reference_audio`, `reference_text`,
-`language`, `model_path`, `device`, `precision`, `attention`,
-`max_new_tokens`, `chunk_length`, `temperature`, `top_p`,
-`repetition_penalty`, `seed`, `keep_model_loaded`, `compile_model`), pero
-puede variar entre versiones del nodo.
+Si quieres el modelo full en vez del fp8:
+```bash
+docker build --build-arg FISH_MODEL_VARIANT=full -t <tu_usuario>/fish-s2-worker:1.0 .
+```
 
-## 3. Crear el endpoint serverless en RunPod
+> La imagen final pesará varios GB extra por los pesos del modelo (fp8 ronda los
+> ~4-8GB, el full ronda ~16GB+). Si prefieres no hornear el modelo dentro de la
+> imagen, muévelo a un Network Volume de RunPod y cambia el `hf download` del
+> Dockerfile por un paso que corra en el primer arranque (`start.sh`) apuntando al
+> volumen montado — te lo puedo armar si prefieres esa variante.
 
-- RunPod → Serverless → New Endpoint
-- Imagen: la que pusheaste
-- GPU: 24GB+ VRAM (RTX 4090, A5000, L40S, etc. — acorde a `s2-pro` bf16 full)
-- Container Disk: suficiente para el modelo + ComfyUI (30-40GB recomendado)
-- Copiá el **Endpoint ID** y generá un **API Key** en tu cuenta de RunPod
+## Paso 4 — Crear el Endpoint Serverless en RunPod
 
-## 4. Configurar y correr el bot de Telegram
+1. RunPod → Serverless → New Endpoint.
+2. Imagen: la que subiste en el paso 3.
+3. GPU: **20GB+ VRAM, Ada o Blackwell** (RTX 4090/5090, L40S, etc.) si usas `s2-pro-fp8`;
+   24GB+ si usas el modelo full.
+4. Container Disk: al menos 30-40GB (ComfyUI + node + modelo + margen).
+5. Guarda el **Endpoint ID** y tu **API Key** de RunPod.
 
-El bot **no** corre en el pod GPU — corre aparte (VPS chico, Railway,
-Fly.io, tu propia PC, etc.), ya que solo hace polling a Telegram y llamadas
-HTTP a RunPod.
+## Paso 5 — Bot de Telegram
 
 ```bash
 cd telegram_bot
+python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-
-export TELEGRAM_BOT_TOKEN="123456:ABC..."
-export RUNPOD_ENDPOINT_ID="tu-endpoint-id"
-export RUNPOD_API_KEY="tu-api-key"
-
-python bot.py
+cp .env.example .env   # completa TELEGRAM_BOT_TOKEN, RUNPOD_API_KEY, RUNPOD_ENDPOINT_ID
+python3 bot.py
 ```
 
-## 5. Uso desde Telegram
+El bot carga `.env` automáticamente (vía `python-dotenv`) desde la misma carpeta
+donde está `bot.py`, sin importar desde qué directorio lo ejecutes. Si falta
+alguna variable, el bot te lo dice explícitamente al arrancar en vez de fallar
+con un `KeyError` críptico.
 
-1. `/start` — instrucciones
-2. Enviá un audio (voice note o archivo, 10-30s) y respondé a ese mensaje
-   con `/setvoice` (o adjuntalo junto con el comando)
-3. Escribí cualquier texto — opcionalmente con tags `[excited]`, `[whisper]`,
-   `[laughing]`, etc. — y el bot te devuelve un audio con esa voz clonada
+Uso en Telegram:
+1. Envía una nota de voz o un audio (10-30s, voz limpia) → el bot la guarda como
+   referencia para ese chat.
+2. Envía el texto a sintetizar (puedes usar tags como `[excited]`, `[whisper]`,
+   `[sigh]`) → el bot te responde con la nota de voz generada.
+3. `/set temperature=0.6`, `/set reference_text=...`, `/params`, `/reset` según
+   necesites.
 
-## Notas / limitaciones conocidas
+## Notas / límites conocidos
 
-- **Cold start:** al ser serverless, el primer request tras un tiempo idle
-  va a tardar bastante (carga del modelo bf16 completo a VRAM). Considerá
-  configurar al menos 1 worker "activo" (min workers > 0) en RunPod si la
-  latencia es un problema, a costa de pagar GPU idle.
-- **Ejecución embebida sin servidor HTTP:** más rápida por invocación pero
-  más frágil ante cambios internos de ComfyUI o del custom node — ver
-  advertencia arriba de `comfy_runner.py`. Si empieza a fallar de forma
-  rara (nodos que esperan websockets, progress bars, etc.), la alternativa
-  más robusta es levantar `ComfyUI` real (`python main.py --listen`) en un
-  proceso de fondo dentro del container y que el handler le hable por HTTP
-  a `/prompt`, en vez de invocar el nodo directamente.
-- **Licencia:** Fish Audio S2 es "source-available", no full open-source.
-  Uso comercial requiere licencia separada de Fish Audio.
+- La sesión del bot (audio de referencia + parámetros por chat) vive en memoria del
+  proceso — si reinicias el bot, cada chat debe reenviar su audio de referencia.
+  Si necesitas persistencia entre reinicios, lo siguiente es mover `SESSIONS` a
+  Redis o SQLite; puedo armarlo si lo necesitas.
+- El bot usa `/run` (asíncrono) + polling a `/status`, no `/runsync`, porque la
+  síntesis puede tardar más que el timeout típico de `runsync`.
+- `MAX_WAIT_S` en `handler.py` y `JOB_MAX_WAIT_S` en `bot.py` están en 600s;
+  ajústalos si tus textos son muy largos o el cold start del worker es lento.

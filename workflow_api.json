@@ -1,0 +1,3 @@
+{
+  "_comment": "PLACEHOLDER - replace this whole file with your workflow exported in API format from ComfyUI (menu Workflow > Export (API) or the 'Save (API Format)' option). See runpod_worker/README.md for the exact steps. Until replaced, the handler will fail with a clear error telling you what's missing."
+}
