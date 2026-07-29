@@ -48,7 +48,7 @@ RUN pip install --no-cache-dir --no-deps \
 ARG FISH_MODEL_REPO=fishaudio/s2-pro
 ARG FISH_MODEL_DIR=s2-pro
 RUN mkdir -p ${COMFYUI_PATH}/models/fishaudioS2/${FISH_MODEL_DIR} && \
-    huggingface-cli download ${FISH_MODEL_REPO} \
+    hf download ${FISH_MODEL_REPO} \
         --local-dir ${COMFYUI_PATH}/models/fishaudioS2/${FISH_MODEL_DIR}
 
 # ---------------------------------------------------------------------------
