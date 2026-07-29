@@ -54,12 +54,13 @@ def _init_comfy():
 
     # Carga nodos built-in + custom_nodes/ (incluye ComfyUI-FishAudioS2)
     # init_extra_nodes puede devolver (bool_ok, list_de_errores) según versión.
-    result = nodes.init_extra_nodes(init_custom_nodes=True)
-    if isinstance(result, tuple):
-        success, import_failed = result
-        if import_failed:
-            for failed in import_failed:
-                logger.error("Falló la carga del custom node: %s", failed)
+    #result = nodes.init_extra_nodes(init_custom_nodes=True)
+    #if isinstance(result, tuple):
+    #    success, import_failed = result
+    #    if import_failed:
+    #        for failed in import_failed:
+    #            logger.error("Falló la carga del custom node: %s", failed)
+    loop.run_until_complete(nodes.init_extra_nodes())
 
     # Chequeo explícito: intentamos importar el módulo del custom node a mano
     # para que, si algo falla, salga el traceback REAL acá y no un "no lo
