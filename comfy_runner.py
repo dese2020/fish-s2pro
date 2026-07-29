@@ -35,56 +35,31 @@ _node_class_mappings = None
 
 
 def _init_comfy():
-    """Inicializa PromptServer + carga todos los nodos (built-in y custom)."""
     global _initialized, _node_class_mappings
     if _initialized:
         return
 
-    # ComfyUI espera un event loop corriendo para PromptServer
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
+    import server
+    import nodes
 
-    import server  # noqa: E402  (módulo de ComfyUI)
-    import nodes  # noqa: E402
+    # Crear o recuperar event loop
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
 
     prompt_server = server.PromptServer(loop)
-    # Registrar como instancia global; varios custom nodes hacen
-    # `from server import PromptServer; PromptServer.instance....`
     server.PromptServer.instance = prompt_server
 
-    # Carga nodos built-in + custom_nodes/ (incluye ComfyUI-FishAudioS2)
-    # init_extra_nodes puede devolver (bool_ok, list_de_errores) según versión.
-    #result = nodes.init_extra_nodes(init_custom_nodes=True)
-    #if isinstance(result, tuple):
-    #    success, import_failed = result
-    #    if import_failed:
-    #        for failed in import_failed:
-    #            logger.error("Falló la carga del custom node: %s", failed)
-    loop.run_until_complete(nodes.init_extra_nodes())
-
-    # Chequeo explícito: intentamos importar el módulo del custom node a mano
-    # para que, si algo falla, salga el traceback REAL acá y no un "no lo
-    # encontré" confuso más adelante.
-    fish_node_dir = os.path.join(COMFYUI_PATH, "custom_nodes", "ComfyUI-FishAudioS2")
-    if os.path.isdir(fish_node_dir):
-        try:
-            import importlib
-            sys.path.insert(0, fish_node_dir)
-            importlib.import_module("ComfyUI-FishAudioS2".replace("-", "_"))
-        except Exception:
-            logger.exception(
-                "Import manual de ComfyUI-FishAudioS2 falló (esto es lo que "
-                "hay que resolver — dependencia faltante, error de sintaxis, etc.)"
-            )
-    else:
-        logger.error("No existe el directorio %s — el git clone no se hizo o está en otra ruta", fish_node_dir)
+    # init_extra_nodes en ComfyUI moderno devuelve un coroutine
+    coro = nodes.init_extra_nodes()
+    if asyncio.iscoroutine(coro):
+        loop.run_until_complete(coro)
 
     _node_class_mappings = nodes.NODE_CLASS_MAPPINGS
     _initialized = True
     logger.info("ComfyUI inicializado. Nodos cargados: %d", len(_node_class_mappings))
-    logger.info("Nodos que contienen 'fish' o 'voice': %s", [
-        k for k in _node_class_mappings if "fish" in k.lower() or "voice" in k.lower()
-    ])
 
 
 def _find_node_class(*name_hints):
