@@ -52,10 +52,17 @@ def _init_comfy():
     prompt_server = server.PromptServer(loop)
     server.PromptServer.instance = prompt_server
 
-    # init_extra_nodes en ComfyUI moderno devuelve un coroutine
+# init_extra_nodes en ComfyUI moderno devuelve un coroutine
     coro = nodes.init_extra_nodes()
     if asyncio.iscoroutine(coro):
-        loop.run_until_complete(coro)
+        try:
+            # Si el loop de RunPod ya está corriendo en este hilo/entorno:
+            running_loop = asyncio.get_running_loop()
+            future = asyncio.run_coroutine_threadsafe(coro, running_loop)
+            future.result()  # Bloquea hasta que la corrutina de carga finalice
+        except RuntimeError:
+            # Si el loop no está corriendo en ejecución directa:
+            loop.run_until_complete(coro)
 
     _node_class_mappings = nodes.NODE_CLASS_MAPPINGS
     _initialized = True
